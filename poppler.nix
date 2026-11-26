@@ -1,7 +1,7 @@
 # Configured static poppler-utils base, shared by the native `build`
 # (pkgsStatic: 6 Linux arches + 2 darwin) and `windowsBuild` (mingwStaticCross)
 # paths in flake.nix. Returns the poppler-utils derivation with every CLI util
-# built but NOT yet folded — multicall.nix relinks the objects into one binary.
+# built but NOT yet folded — the engine's self-fold makes them one binary.
 #
 # What is turned off and why (each loses at most one capability — see README
 # Build notes):
@@ -10,18 +10,15 @@
 #     module loader); even past that, NSPR builds shared-only and nixpkgs strips
 #     nss's .a. GPGME's S/MIME backend spawns the gpgsm daemon suite. Dropping
 #     both loses only `pdfsig`.
-#   - libtiff: its installed static cmake config references an orphan
-#     `Deflate::Deflate` target, so find_package(TIFF) fails to configure. Only
-#     TIFF *output* (pdftoppm -tiff / pdftocairo -tiff) uses it.
 #   - glib / cpp bindings: libpoppler-glib / libpoppler-cpp are for GUI / 3rd
 #     party consumers, not the CLI utils (pdftocairo is gated on HAVE_CAIRO, not
 #     glib). Off keeps the closure to what the utils need.
 #   - tests/demos: not shipped; their extra link targets pull expat symbols the
 #     util link line doesn't, so disable to keep the build clean.
 #
-# curl (URL loading, `pdfXXX http://…`) is kept. Per crypto-backend.md the TLS
-# backend is mbedtls on musl-Linux (macOS/Windows satisfy crypto via
-# CommonCrypto / CNG inside their native curl), and only http/https are wired —
+# curl (URL loading, `pdfXXX http://…`) is kept, with Schannel on Windows and
+# OpenSSL elsewhere (nix-lib's, which finds the host's CA roots and falls back
+# to embedded Mozilla ones). Only http/https are wired —
 # none of curl's other protocols are useful to a PDF loader, and the full curl
 # would drag gss/krb5/idn2/brotli/zstd/libssh2 (the bulk of its static size).
 { pkgs, sp, ulib }:
@@ -29,31 +26,23 @@ let
   host = sp.stdenv.hostPlatform;
   isDarwin = host.isDarwin or false;
   isWindows = host.isWindows or false;
-  isLinux = (host.isLinux or false) && !isWindows;
 
   # http/https-only curl for the PDF URL loader. Base on curlMinimal, NOT the
   # full `curl`: the extras the full build enables (gss, idn2, brotli, zstd,
   # libssh2, ldap) are not http/https and together — not the TLS lib — dominate
   # curl's static footprint. scpSupport off is load-bearing on EVERY platform:
-  #  - Linux: curlMinimal defaults it to zlibSupport (=true) -> libssh2, which
-  #    uses OpenSSL as its crypto backend, dragging the whole OpenSSL closure
-  #    (~6.8 MB) back in even though curl is on mbedTLS.
+  #  - Linux: curlMinimal defaults it to zlibSupport (=true) -> libssh2.
   #  - Windows (mingw): the libssh2 build fails to link (`__imp_sendto` — its
   #    sockets need -lws2_32), breaking the whole cross build.
-  # http3 off: ngtcp2/nghttp3 (QUIC) needs a QUIC-capable TLS. Linux swaps TLS
-  # to mbedTLS (per crypto-backend.md); macOS/Windows keep curlMinimal's default
-  # (OpenSSL builds on both — native SecureTransport/Schannel would be smaller
-  # but the default is what links cleanly cross).
+  # http3 off: ngtcp2/nghttp3 (QUIC) needs a QUIC-capable TLS, and Windows uses
+  # Schannel.
   curlPdf = (sp.curlMinimal.override ({
     http3Support = false;
     scpSupport = false;
-  } // pkgs.lib.optionalAttrs (isLinux || isWindows) {
-    # Linux -> mbedTLS; Windows -> Schannel (native, no external lib). Turning
-    # OpenSSL off avoids curlMinimal's `--with-openssl` (which on mingw fails to
-    # detect the cross OpenSSL and is bigger than Schannel anyway). macOS keeps
-    # the default (its OpenSSL builds cleanly cross).
-    opensslSupport = false;
   } // pkgs.lib.optionalAttrs isWindows {
+    # Schannel (native, no external lib): curlMinimal's `--with-openssl` fails
+    # on mingw to detect the cross OpenSSL, and is bigger anyway.
+    opensslSupport = false;
     # nghttp2's static lib on mingw defaults to __declspec(dllimport) without
     # NGHTTP2_STATICLIB, so the curl.exe link fails on __imp_nghttp2_*. HTTP/1.1
     # is plenty for a PDF URL loader; drop HTTP/2 on Windows.
@@ -74,13 +63,8 @@ let
     # disabled curl calls no iconv, so nothing is pulled — libcurl.a is unchanged.
     buildInputs = (old.buildInputs or [ ])
       ++ pkgs.lib.optional isDarwin sp.libiconv;
-    # Propagate mbedtls (not just buildInputs) so a static consumer linking
-    # libcurl.a gets its -L; libcurl.pc's Libs.private lists bare -lmbed*.
-    propagatedBuildInputs = (old.propagatedBuildInputs or [ ])
-      ++ pkgs.lib.optional isLinux sp.mbedtls;
     configureFlags =
       (builtins.filter (f: f != "--without-ssl") (old.configureFlags or [ ]))
-      ++ pkgs.lib.optional isLinux "--with-mbedtls"
       ++ pkgs.lib.optional isWindows "--with-schannel"
       ++ [
         "--disable-ftp" "--disable-file" "--disable-ldap" "--disable-ldaps"
@@ -130,7 +114,7 @@ sp.poppler-utils.overrideAttrs (old: {
   propagatedBuildInputs =
     let
       kept = builtins.filter
-        (x: x != null && !builtins.elem (x.pname or "") [ "nss" "libtiff" ])
+        (x: x != null && (x.pname or "") != "nss")
         (old.propagatedBuildInputs or [ ]);
     in
     map (x: if (x.pname or "") == "curl" then curlPdf else x) kept;
@@ -139,7 +123,9 @@ sp.poppler-utils.overrideAttrs (old: {
     "-DENABLE_LIBCURL=ON"
     "-DENABLE_NSS3=OFF"
     "-DENABLE_GPGME=OFF"
-    "-DENABLE_LIBTIFF=OFF"
+    # FindTIFF must not take libtiff's config file: its imported targets are
+    # never created. The static deps come from the preBuild group.
+    "-DCMAKE_DISABLE_FIND_PACKAGE_Tiff=ON"
     "-DENABLE_GLIB=OFF"
     "-DENABLE_CPP=OFF"
     "-DBUILD_MANUAL_TESTS=OFF"
@@ -170,7 +156,7 @@ sp.poppler-utils.overrideAttrs (old: {
     ''}
     pc=''${PKG_CONFIG:-pkg-config}
     mods=""
-    for m in fontconfig freetype2 cairo lcms2 libopenjp2 libjpeg libpng16 zlib libcurl; do
+    for m in fontconfig freetype2 cairo lcms2 libopenjp2 libtiff-4 libjpeg libpng16 zlib libcurl; do
       $pc --exists "$m" 2>/dev/null && mods="$mods $m"
     done
     # pkg-config --static may emit driver flags (-pthread, …); NIX_LDFLAGS goes

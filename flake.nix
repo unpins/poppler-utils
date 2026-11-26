@@ -11,8 +11,8 @@
   # poppler's 12 CLI utilities folded into one argv[0]-dispatching binary by the
   # engine's bitcode self-fold, built fully static for 6 Linux arches + Windows
   # + 2 macOS. The base poppler config (./poppler.nix) turns off only the
-  # static-incompatible bits (NSS/GPGME signatures, libtiff) and the unused
-  # glib/cpp bindings; curl URL-loading is kept (mbedtls TLS on Linux). The CMap/
+  # static-incompatible bits (NSS/GPGME signatures) and the unused glib/cpp
+  # bindings; curl URL-loading is kept. The CMap/
   # encoding data (poppler-data) is embedded in the binary via a miniz ZIP
   # (./src + ./poppler-data-embed.patch), so there is no companion data file.
   outputs = { self, unpins-lib }:
@@ -23,7 +23,7 @@
       inherit self;
       name = "poppler-utils";
       # poppler's utils use `-v` for version (a bare `--version` is parsed as a
-      # filename), so smoke on `-v` -> "pdfinfo version 25.10.0".
+      # filename), so smoke on `-v` -> "pdfinfo version <x.y.z>".
       smoke = [ "--unpin-program=pdfinfo" "-v" ];
       smokePattern = "version 2[0-9]\\.";
 
@@ -80,20 +80,16 @@
         ];
       };
 
-      # The utils are C++. Linux pkgsStatic already links libstdc++ statically.
-      # On darwin clang++ would link /usr/lib/libc++.1.dylib (allowlist forbids
-      # it), so fold static libc++/libc++abi into the multicall link.
+      # The utils are C++; the engine links its own libc++ statically on every
+      # target (requires.cxx above).
       #
-      # The cairo/text-render chain needs nix-lib's cross-within-darwin fixes on
-      # macOS (glib/cairo/fontconfig/graphite2 — same set rsvg-convert/ffmpeg
-      # use; each short-circuits to prev off darwin), no-ops elsewhere, so the
-      # other arches keep the unmodified (cache-hit) deps.
+      # On macOS the cairo/text-render chain needs nix-lib's cross-within-darwin
+      # fixes (glib/fontconfig/graphite2) plus the local cairo override below.
       build = pkgs:
         let
           host = pkgs.stdenv.hostPlatform;
-          # aarch64-darwin is built NATIVELY on macos-14 CI (canExecute → no cross
-          # cairo throw), but the local pre-CI check cross-builds it on the Intel
-          # Mac (x86_64→aarch64); that cross path needs cairo's ipc fix (below).
+          # darwin-x86_64 on CI (arm64 runner) and the local aarch64 check (Intel
+          # Mac) are crosses; that path needs cairo's ipc fix (below).
           isCrossDarwin = host.isDarwin
             && !(pkgs.stdenv.buildPlatform.canExecute host);
         in
@@ -103,16 +99,17 @@
         let
           sp = pkgs.pkgsStatic.extend (final: prev: {
             poppler-utils = prev.poppler-utils.overrideAttrs (o: {
-              # Upstream's suite is not runnable here: it wants TESTDATADIR, a
-              # SEPARATE git checkout of reference PDFs that the tarball does not
-              # carry, and what it builds are GTK/Qt viewers we do not.
+              # Upstream's ctest tests belong to the glib/cpp/Qt bindings, all
+              # off here: the suite finds no tests.
               doCheck = false;
-              # So check the one thing that is ours and that `-v` cannot see: the
-              # CMap/encoding tree lives INSIDE the binary, and a PDF that needs
-              # it must still extract. Two files, written here rather than
-              # shipped, because poppler reconstructs a missing xref — the second
-              # one names a predefined CMap (UniJIS-UCS2-H) with no embedded font,
-              # so its text can only come out if the embedded tree is reachable.
+              # So check the one thing that is ours and that `-v` cannot see:
+              # the CMap/encoding tree lives inside libpoppler, and a PDF that
+              # needs it must still extract. This runs the utils before the fold;
+              # the folded binary only gets the smoke. Two files, written here
+              # rather than shipped, because poppler reconstructs a missing xref
+              # — the second one names a predefined CMap (UniJIS-UCS2-H) with no
+              # embedded font, so its text can only come out if the embedded
+              # tree is reachable.
               doInstallCheck = pkgs.stdenv.buildPlatform.canExecute
                 pkgs.pkgsStatic.stdenv.hostPlatform;
               installCheckPhase = ''
@@ -155,22 +152,14 @@ PDFEOF
                 cat ascii.out cjk.out
                 grep -q "embedded data ok" ascii.out
                 grep -q "$(printf '\346\227\245\346\234\254\350\252\236')" cjk.out
+                # TIFF output: the file must open with a TIFF byte-order mark.
+                "$out/bin/pdftoppm" -tiff -r 20 ascii.pdf page
+                case "$(head -c 4 page-1.tif | od -An -tx1 | tr -d ' ')" in
+                  49492a00|4d4d002a) ;;
+                  *) echo "page-1.tif is not a TIFF"; exit 1 ;;
+                esac
                 runHook postInstallCheck
               '';
-            });
-
-            # libjpeg-turbo's `bmpsizetest` feeds a crafted BMP header with
-            # near-INT_MAX dimensions to check the size-overflow guard rejects it;
-            # under the engine (-flto + static) that subprocess is OOM-killed
-            # ("Subprocess killed") — it exercises the BMP *reader* (rdbmp.c,
-            # tools-only) which never enters the libjpeg.a poppler links (JPEG
-            # decode only, covered by the 331 passing codec tests). Same call
-            # jpeg-tools makes: build no test suite. Platform-independent (the OOM
-            # is engine+static, not arch), so applied on Linux and darwin alike.
-            libjpeg = prev.libjpeg.overrideAttrs (o: {
-              doCheck = false;
-              doInstallCheck = false;
-              cmakeFlags = (o.cmakeFlags or [ ]) ++ [ "-DWITH_TESTS=0" ];
             });
 
             # poppler's ENABLE_BOOST (Splash perf, `boost::container::small_vector`)
@@ -212,10 +201,10 @@ PDFEOF
             # clang ("defines unix … I don't know what to do"), so it must not enter
             # the closure at all.
             #
-            # Native darwin (x86_64 local, aarch64 CI): that override alone is enough
-            # — no cross meson-file, so nixpkgs cairo's `ipc_rmid_deferred_release`
-            # lookup (which throws on darwin, absent from its kernel map) is never
-            # evaluated. The LOCAL aarch64 cross-check DOES cross-eval it, so there
+            # Native darwin: that override alone is enough — no cross meson-file,
+            # so nixpkgs cairo's `ipc_rmid_deferred_release` lookup (which throws
+            # on darwin, absent from its kernel map) is never evaluated. A darwin
+            # cross (isCrossDarwin) DOES cross-eval it, so there
             # also REPLACE mesonFlags with a fresh list (never read the throwing
             # original) — cairo.nix's reconstruction, but xlib/xcb OFF to match the
             # override — with the ipc value forced to 'false'. The [host_machine]
@@ -243,21 +232,6 @@ PDFEOF
               });
           } else {
             # Linux cross fixes (no-ops / not pulled on darwin):
-            # libtiff is NOT linked into poppler (-DENABLE_LIBTIFF=OFF, dropped from
-            # the inputs); it is only a transitive build-dep of openjpeg/lcms2. Its
-            # auxiliary EXECUTABLES (tools/test/contrib) fail the engine CROSS link —
-            # ld.lld resolves the build host's x86-64 emulation and rejects the
-            # target objects ("incompatible with elf64-x86-64"). poppler ships/refs
-            # none of them, so don't build them; libtiff.a is untouched.
-            libtiff = prev.libtiff.overrideAttrs (o: {
-              doCheck = false;
-              doInstallCheck = false;
-              cmakeFlags = (o.cmakeFlags or [ ])
-                ++ [ "-Dtiff-tools=OFF" "-Dtiff-tests=OFF" "-Dtiff-contrib=OFF" ];
-              # With the tools off nothing lands in the multi-output `bin`, and nix
-              # errors "failed to produce output path for output 'bin'". Create it.
-              postInstall = (o.postInstall or "") + "\nmkdir -p $bin\n";
-            });
             # pixman (pulled by cairo) builds a test/ suite; on i686 its matrix-test
             # uses `__float128`, whose soft-float builtins (__floatditf/__divtf3/…)
             # the engine's compiler-rt/musl bitcode doesn't provide, so ld.lld fails
