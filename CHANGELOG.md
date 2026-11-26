@@ -2,6 +2,23 @@
 
 ## [Unreleased]
 
+### Added
+
+- TIFF output: `pdftoppm -tiff` and `pdftocairo -tiff`. It was left out of
+  every earlier release.
+
+### Changed
+
+- Updated to Poppler 26.11.0.
+
+### Fixed
+
+- **Linux:** opening a PDF by `https://` URL works. Every HTTPS request
+  failed (`Failed to get size of 'https://…'`), because the TLS library had no
+  CA certificates to check the server against. It now uses the system's
+  certificates, falling back to a built-in copy of Mozilla's when the system
+  has none.
+
 ## [26.06.0-1] - 2026-09-26
 
 ### Changed

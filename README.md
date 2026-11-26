@@ -34,8 +34,8 @@ pdftotext document.pdf -        # extract text to stdout
 
 ## Man pages
 
-Each tool's man page is embedded — read one with
-`unpin man poppler-utils <tool>` (e.g. `unpin man poppler-utils pdftotext`).
+Each program's man page is embedded — read one with
+`unpin man poppler-utils <program>` (e.g. `unpin man poppler-utils pdftotext`).
 
 ## Build locally
 
@@ -61,14 +61,13 @@ standalone binaries for manual download.
 
 ## Build notes
 
-- One multicall binary holds all 12 programs; `poppler-utils` is the canonical
-  name (a busybox-style dispatcher) and each tool dispatches on `argv[0]`,
-  sharing a single linked copy of `libpoppler`.
+- One binary holds all 12 programs, sharing a single copy of `libpoppler`.
 - The `poppler-data` CMap / encoding tables (Adobe CJK collections, extended
   Unicode maps) are embedded as a compressed archive, so `-enc Big5`/`GBK`/… and
   predefined CMaps resolve with no on-disk `share/poppler` directory.
-- PDF loading over `http(s)` is kept via libcurl — mbedtls on Linux, native curl
-  crypto on macOS/Windows; only http/https are wired.
+- PDF loading over `http(s)` is kept via libcurl — Schannel on Windows, OpenSSL
+  elsewhere; only http/https are wired. HTTPS uses the system's CA certificates,
+  falling back to a built-in copy of Mozilla's when the system has none.
 - **Windows:** built with mingw-w64.
 - **Rendering to images needs fonts on the machine.** Text extraction
   (`pdftotext`, `pdfinfo`, …) is self-contained, but drawing a page whose fonts
@@ -76,10 +75,11 @@ standalone binaries for manual download.
   substitute, and on a machine with no font packages at all the page comes out
   blank with `Couldn't find a font for 'Helvetica'`. Any desktop or distro image
   has fonts; minimal containers may not.
-- The CMap/encoding tree is checked at build time, not assumed: the build
-  extracts text from a PDF that names a predefined Japanese CMap and carries no
-  embedded font, so it can only succeed if the tree inside the binary is
-  reachable.
+- The CMap/encoding tree is checked at build time, not assumed: before the
+  programs are joined into one binary, the build has `pdftotext` extract text
+  from a PDF that names a predefined Japanese CMap and carries no embedded font,
+  so it can only succeed if the embedded tree is reachable. Upstream's own test
+  suite covers only the GLib, C++ and Qt libraries, which are not built here.
 
 ### Dropped features
 
@@ -87,6 +87,3 @@ Each is off only because it cannot link statically:
 
 - **Digital signatures** (`pdfsig`, `pdftocairo -sign`): the NSS and GPGME
   backends need a `dlopen`ed PKCS#11 module / the external `gpgsm` daemon.
-- **TIFF output** (`pdftoppm -tiff`, `pdftocairo -tiff`): libtiff's static CMake
-  config references an orphan target, so `find_package(TIFF)` fails. PNG / JPEG /
-  PPM / PS / EPS / SVG / PDF output are unaffected.
