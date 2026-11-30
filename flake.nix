@@ -12,12 +12,28 @@
   # engine's bitcode self-fold, built fully static for 6 Linux arches + Windows
   # + 2 macOS. The base poppler config (./poppler.nix) turns off only the
   # static-incompatible bits (NSS/GPGME signatures) and the unused glib/cpp
-  # bindings; curl URL-loading is kept. The CMap/
-  # encoding data (poppler-data) is embedded in the binary via a miniz ZIP
-  # (./src + ./poppler-data-embed.patch), so there is no companion data file.
+  # bindings; curl URL-loading is kept. The CMap/encoding data (poppler-data)
+  # rides in the binary's runtime ZIP (./poppler-data-vfs.patch).
   outputs = { self, unpins-lib }:
     let
       ulib = unpins-lib.lib;
+      data = {
+        root = "/__unpins_poppler__";
+        # On Windows vfs.c matches this by strstr, so a backslashed path still
+        # resolves.
+        marker = "__unpins_poppler__";
+        # Arch-independent: the build platform's copy serves every target.
+        tree = pkgs: pkgs.buildPackages.runCommand "poppler-data-tree" { } ''
+          mkdir -p $out
+          cp -r ${pkgs.buildPackages.poppler_data}/share/poppler/{nameToUnicode,cidToUnicode,unicodeMap,cMap} $out/
+        '';
+      };
+      stage = pkgs: base: {
+        runtimeStage = ''
+          cp -a ${data.tree pkgs}/. "$__unpin_stage/"
+          chmod -R u+w "$__unpin_stage"
+        '';
+      };
     in
     ulib.mkStandaloneFlake {
       inherit self;
@@ -48,12 +64,9 @@
           { name = "pdfunite"; }
         ];
         requires.cxx = true;
-        # The 12 utils share one libpoppler, and libpoppler carries the whole
-        # embedded CMap/encoding tree (4.7 MB compressed). Folding per program
-        # gave each of them its own copy of it: 3303 zip entries in the binary
-        # where the data has 289, 60 MB of .rodata, a 78 MB artifact. Fold the
-        # shared archives once instead — same 12 programs, same output on all
-        # 54 oracle cases, 14 MB.
+        runtimeDataRoot = data.tree;
+        # The 12 utils share one libpoppler; folding per program gave each of
+        # them its own copy. Fold the shared archives once instead.
         foldSharedArchives = true;
         # The `.exe` still names the on-disk poppler-data tree even though it
         # reads the embedded one — a path that exists on no Windows machine, and
@@ -103,17 +116,22 @@
               # off here: the suite finds no tests.
               doCheck = false;
               # So check the one thing that is ours and that `-v` cannot see:
-              # the CMap/encoding tree lives inside libpoppler, and a PDF that
-              # needs it must still extract. This runs the utils before the fold;
-              # the folded binary only gets the smoke. Two files, written here
-              # rather than shipped, because poppler reconstructs a missing xref
-              # — the second one names a predefined CMap (UniJIS-UCS2-H) with no
-              # embedded font, so its text can only come out if the embedded
-              # tree is reachable.
+              # a PDF that needs the CMap/encoding tree must still extract with
+              # the tree read from the binary. The runtime ZIP is attached after
+              # the fold, so pdftotext gets one here, as unpinEmbedWrap would.
+              # Two files, written here rather than shipped, because poppler
+              # reconstructs a missing xref — the second one names a predefined
+              # CMap (UniJIS-UCS2-H) with no embedded font, so its text can only
+              # come out if the embedded tree is reachable.
               doInstallCheck = pkgs.stdenv.buildPlatform.canExecute
                 pkgs.pkgsStatic.stdenv.hostPlatform;
+              nativeInstallCheckInputs = [ pkgs.buildPackages.zip ];
               installCheckPhase = ''
                 runHook preInstallCheck
+                ( cd ${data.tree pkgs} && zip -q -r -X "$OLDPWD/data.zip" . )
+                cat "$out/bin/pdftotext" data.zip > pdftotext
+                chmod +x pdftotext
+                zip -q -A pdftotext
                 cat > ascii.pdf <<"PDFEOF"
 %PDF-1.4
 1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
@@ -147,8 +165,8 @@ PDFEOF
                 # Into files, not a pipe: `grep -q` closes the pipe on its
                 # first match, pdftotext dies of SIGPIPE, and pipefail then
                 # fails the phase with nothing printed.
-                "$out/bin/pdftotext" ascii.pdf - > ascii.out
-                "$out/bin/pdftotext" cjk.pdf -   > cjk.out
+                ./pdftotext ascii.pdf - > ascii.out
+                ./pdftotext cjk.pdf -   > cjk.out
                 cat ascii.out cjk.out
                 grep -q "embedded data ok" ascii.out
                 grep -q "$(printf '\346\227\245\346\234\254\350\252\236')" cjk.out
@@ -247,7 +265,9 @@ PDFEOF
             });
           }));
         in
-        import ./poppler.nix { inherit pkgs ulib sp; };
+        import ./poppler.nix { inherit pkgs ulib sp data; };
+
+      runtimeEmbed = { native = stage; windows = stage; };
 
       # mingw: the old hand-rolled fold needed -static-libgcc/-static-libstdc++
       # to keep the runtime DLLs out and -fuse-ld=lld -no-pie to steer the
@@ -264,6 +284,6 @@ PDFEOF
             boost = pkgs.boost;
           });
         in
-        import ./poppler.nix { inherit pkgs ulib sp; };
+        import ./poppler.nix { inherit pkgs ulib sp data; };
     };
 }

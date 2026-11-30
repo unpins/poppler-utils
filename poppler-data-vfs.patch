@@ -1,0 +1,128 @@
+The poppler-data tree (CMaps, cidToUnicode, nameToUnicode, unicodeMap) rides
+in the binary, served by unpin-vfs under UNPIN_POPPLER_DATA. The VFS cannot
+list a directory on every target, so scanEncodingDirs walks a generated list
+of the tree (unpin_poppler_data.h) instead of the data directory, and the
+files open through unpin_vfs_fopen. The VFS objects join libpoppler, which
+the utils share.
+
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -432,6 +432,9 @@
+   poppler/GfxFont.cc
+   poppler/GfxState.cc
+   poppler/GlobalParams.cc
++  poppler/unpin-vfs/vfs.o
++  poppler/unpin-vfs/miniz.o
++  poppler/unpin-vfs/unpin_zstd.o
+   poppler/Hints.cc
+   poppler/ImageEmbeddingUtils.cc
+   poppler/JArithmeticDecoder.cc
+--- a/poppler/CharCodeToUnicode.cc
++++ b/poppler/CharCodeToUnicode.cc
+@@ -49,6 +49,9 @@
+ #include "CharCodeToUnicode.h"
+ #include "UTF.h"
+ 
++// unpins: cidToUnicode files live in the binary (see GlobalParams.cc)
++extern "C" FILE *unpin_vfs_fopen(const char *path, const char *mode);
++
+ //------------------------------------------------------------------------
+ 
+ //------------------------------------------------------------------------
+@@ -129,7 +132,7 @@
+     char buf[64];
+     Unicode u;
+ 
+-    if (!(f = openFile(fileName, "r"))) {
++    if (!(f = unpin_vfs_fopen(fileName, "r"))) {
+         error(errIO, -1, "Couldn't open cidToUnicode file '{0:s}'", fileName);
+         return nullptr;
+     }
+--- a/poppler/GlobalParams.cc
++++ b/poppler/GlobalParams.cc
+@@ -85,6 +85,12 @@
+ #include "GlobalParams.h"
+ #include "GfxFont.h"
+ 
++// unpins: the poppler-data tree rides in the binary, served by unpin-vfs under
++// UNPIN_POPPLER_DATA. The VFS cannot list a directory on every target, so the
++// generated header lists the tree's files instead.
++extern "C" FILE *unpin_vfs_fopen(const char *path, const char *mode);
++#include "unpin_poppler_data.h"
++
+ #if WITH_FONTCONFIGURATION_FONTCONFIG
+ #    include <fontconfig/fontconfig.h>
+ #endif
+@@ -477,26 +483,23 @@
+ 
+ void GlobalParams::scanEncodingDirs()
+ {
+-    std::string dataRoot = !popplerDataDir.empty() ? popplerDataDir : std::string { POPPLER_DATADIR };
++    const std::string dataRoot = UNPIN_POPPLER_DATA;
+ 
+-    std::error_code ec; // if ec is set, we also get the end iterator, so that's kind of okay.  If not creating with a error code, we get an exception if poppler data is missing
+-    for (const auto &entry : std::filesystem::directory_iterator { dataRoot + "/nameToUnicode", ec }) {
+-        if (entry.is_regular_file()) {
+-            parseNameToUnicode(entry.path());
+-        }
++    for (const char *const *e = unpin_poppler_nameToUnicode; *e; ++e) {
++        parseNameToUnicode(dataRoot + "/nameToUnicode/" + *e);
+     }
+ 
+-    for (const auto &entry : std::filesystem::directory_iterator { dataRoot + "/cidToUnicode", ec }) {
+-        addCIDToUnicode(entry.path().filename().string(), entry.path().string());
++    for (const char *const *e = unpin_poppler_cidToUnicode; *e; ++e) {
++        addCIDToUnicode(*e, dataRoot + "/cidToUnicode/" + *e);
+     }
+ 
+-    for (const auto &entry : std::filesystem::directory_iterator { dataRoot + "/unicodeMap", ec }) {
+-        addUnicodeMap(entry.path().filename().string(), entry.path().string());
++    for (const char *const *e = unpin_poppler_unicodeMap; *e; ++e) {
++        addUnicodeMap(*e, dataRoot + "/unicodeMap/" + *e);
+     }
+ 
+-    for (const auto &entry : std::filesystem::directory_iterator { dataRoot + "/cMap", ec }) {
+-        addCMapDir(entry.path().filename().string(), entry.path().string());
+-        toUnicodeDirs.push_back(entry.path().string());
++    for (const char *const *e = unpin_poppler_cMap; *e; ++e) {
++        addCMapDir(*e, dataRoot + "/cMap/" + *e);
++        toUnicodeDirs.push_back(dataRoot + "/cMap/" + *e);
+     }
+ }
+ 
+@@ -509,7 +512,7 @@
+     Unicode u;
+     char *tokptr;
+ 
+-    if (!(f = openFile(name.string().c_str(), "r"))) {
++    if (!(f = unpin_vfs_fopen(name.string().c_str(), "r"))) {
+         error(errIO, -1, "Couldn't open 'nameToUnicode' file '{0:s}'", name.string().c_str());
+         return;
+     }
+@@ -613,7 +616,7 @@
+     globalParamsLocker();
+     const auto unicodeMap = unicodeMaps.find(encodingName);
+     if (unicodeMap != unicodeMaps.end()) {
+-        file = openFile(unicodeMap->second.c_str(), "r");
++        file = unpin_vfs_fopen(unicodeMap->second.c_str(), "r");
+     }
+ 
+     return file;
+@@ -627,7 +630,7 @@
+     const auto collectionCMapDirs = cMapDirs.equal_range(collection);
+     for (auto cMapDir = collectionCMapDirs.first; cMapDir != collectionCMapDirs.second; ++cMapDir) {
+         const std::string path = appendToPath(cMapDir->second, cMapName);
+-        file = openFile(path.c_str(), "r");
++        file = unpin_vfs_fopen(path.c_str(), "r");
+         if (file) {
+             break;
+         }
+@@ -641,7 +644,7 @@
+     globalParamsLocker();
+     for (const std::string &dir : toUnicodeDirs) {
+         const std::string fileName = appendToPath(dir, name);
+-        FILE *f = openFile(fileName.c_str(), "r");
++        FILE *f = unpin_vfs_fopen(fileName.c_str(), "r");
+         if (f) {
+             return f;
+         }

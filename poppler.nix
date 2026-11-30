@@ -21,7 +21,7 @@
 # to embedded Mozilla ones). Only http/https are wired —
 # none of curl's other protocols are useful to a PDF loader, and the full curl
 # would drag gss/krb5/idn2/brotli/zstd/libssh2 (the bulk of its static size).
-{ pkgs, sp, ulib }:
+{ pkgs, sp, ulib, data }:
 let
   host = sp.stdenv.hostPlatform;
   isDarwin = host.isDarwin or false;
@@ -77,37 +77,42 @@ in
 sp.poppler-utils.overrideAttrs (old: {
   pname = "poppler-utils";
 
-  # Embed the poppler-data CMap/encoding tree into libpoppler so the utils need
-  # no on-disk share/poppler (the directory_iterator enumeration + openFile in
-  # GlobalParams.cc are routed to a miniz ZIP compiled into the binary; see
-  # ./poppler-data-embed.patch + ./src). poppler-data is arch-independent data,
-  # so take it from buildPackages (no target closure on cross).
-  patches = (old.patches or [ ]) ++ [ ./poppler-data-embed.patch ];
-  nativeBuildInputs = (old.nativeBuildInputs or [ ])
-    ++ [ pkgs.buildPackages.zip pkgs.buildPackages.xxd ];
+  # The poppler-data tree rides in the binary's runtime ZIP (flake.nix); see
+  # ./poppler-data-vfs.patch.
+  patches = (old.patches or [ ]) ++ [ ./poppler-data-vfs.patch ];
 
   postPatch = (old.postPatch or "") + ''
-    # VFS reader + miniz alongside GlobalParams.cc (its #include "unpin_data_vfs.h"
-    # resolves from the same dir).
-    cp ${./src/unpin_data_vfs.c}    poppler/unpin_data_vfs.c
-    cp ${./src/unpin_data_vfs.h}    poppler/unpin_data_vfs.h
-    cp ${ulib.vfsCore + "/miniz.c"} poppler/miniz.c
-    cp ${ulib.vfsCore + "/miniz.h"} poppler/miniz.h
-    # Pack the CMap/encoding tree (deterministic order, -X drops extra metadata)
-    # and bake it in as a C array (xxd -i, const-ified) — a plain array embeds
-    # identically on every target (no per-arch .S section/dialect or .incbin cwd).
-    here=$PWD
-    ( cd ${pkgs.buildPackages.poppler_data}/share/poppler \
-      && zip -9 -X -r -q "$here/poppler/unpin_data.zip" \
-           nameToUnicode cidToUnicode unicodeMap cMap )
-    xxd -i -n unpin_data_blob poppler/unpin_data.zip \
-      | sed 's/^unsigned char/const unsigned char/; s/^unsigned int/const unsigned int/' \
-      > poppler/unpin_data_blob.h
-    rm -f poppler/unpin_data.zip
+    {
+      echo '#define UNPIN_POPPLER_DATA "${data.root}"'
+      list() {
+        echo "static const char *const unpin_poppler_$1[] = {"
+        find ${data.tree pkgs}/$1 -mindepth 1 -maxdepth 1 -type $2 -printf '  "%f",\n' | LC_ALL=C sort
+        echo "  nullptr };"
+      }
+      list nameToUnicode f
+      list cidToUnicode f
+      list unicodeMap f
+      list cMap d
+    } > poppler/unpin_poppler_data.h
+  '';
+
+  # unpin-vfs serves the tree; libtiff already links libzstd.
+  preConfigure = (old.preConfigure or "") + ''
+    mkdir -p poppler/unpin-vfs
+    cp ${ulib.vfsCore}/{vfs,miniz,unpin_zstd}.[ch] poppler/unpin-vfs/
+    MZ="-DMINIZ_USE_ZSTD -DMINIZ_NO_TIME -DMINIZ_NO_ARCHIVE_WRITING_APIS -DMINIZ_NO_ZLIB_APIS -DMINIZ_NO_ZLIB_COMPATIBLE_NAMES"
+    ( cd poppler/unpin-vfs
+      $CC -O2 -c vfs.c -DUNPIN_VFS_SELF ${
+        if isWindows then "-DUNPIN_VFS_WIN_MARKER='\"${data.marker}\"'"
+        else "-DUNPIN_VFS_DIRS -DUNPIN_VFS_NOWRAP"} \
+        -DUNPIN_VFS_ROOT='"${data.root}/"' $MZ -o vfs.o
+      $CC -O2 -c miniz.c      -D_GNU_SOURCE -w $MZ -o miniz.o
+      $CC -O2 -c unpin_zstd.c -D_GNU_SOURCE -w $MZ -o unpin_zstd.o
+    )
   '';
 
   # static fontconfig.a references expat's XML_* but does not bundle it.
-  buildInputs = builtins.filter (x: x != null) (old.buildInputs or [ ]) ++ [ sp.expat ];
+  buildInputs = builtins.filter (x: x != null) (old.buildInputs or [ ]) ++ [ sp.expat sp.zstd ];
 
   # Drop the static-incompatible deps and swap stock curl for the trimmed
   # http/https-only build (curlPdf) on every platform.
@@ -156,7 +161,7 @@ sp.poppler-utils.overrideAttrs (old: {
     ''}
     pc=''${PKG_CONFIG:-pkg-config}
     mods=""
-    for m in fontconfig freetype2 cairo lcms2 libopenjp2 libtiff-4 libjpeg libpng16 zlib libcurl; do
+    for m in fontconfig freetype2 cairo lcms2 libopenjp2 libtiff-4 libjpeg libpng16 zlib libzstd libcurl; do
       $pc --exists "$m" 2>/dev/null && mods="$mods $m"
     done
     # pkg-config --static may emit driver flags (-pthread, …); NIX_LDFLAGS goes

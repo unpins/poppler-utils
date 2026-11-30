@@ -75,8 +75,8 @@ standalone binaries for manual download.
   substitute, and on a machine with no font packages at all the page comes out
   blank with `Couldn't find a font for 'Helvetica'`. Any desktop or distro image
   has fonts; minimal containers may not.
-- The CMap/encoding tree is checked at build time, not assumed: before the
-  programs are joined into one binary, the build has `pdftotext` extract text
+- The CMap/encoding tree is checked at build time, not assumed: the build has
+  `pdftotext`, carrying the same archive as the shipped binary, extract text
   from a PDF that names a predefined Japanese CMap and carries no embedded font,
   so it can only succeed if the embedded tree is reachable. Upstream's own test
   suite covers only the GLib, C++ and Qt libraries, which are not built here.
