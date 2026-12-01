@@ -68,7 +68,6 @@ standalone binaries for manual download.
 - PDF loading over `http(s)` is kept via libcurl — Schannel on Windows, OpenSSL
   elsewhere; only http/https are wired. HTTPS uses the system's CA certificates,
   falling back to a built-in copy of Mozilla's when the system has none.
-- **Windows:** built with mingw-w64.
 - **Rendering to images needs fonts on the machine.** Text extraction
   (`pdftotext`, `pdfinfo`, …) is self-contained, but drawing a page whose fonts
   are not embedded in the PDF — `pdftoppm`, `pdftocairo` — asks fontconfig for a
