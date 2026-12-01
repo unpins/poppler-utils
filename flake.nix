@@ -199,7 +199,7 @@ PDFEOF
                 ln -s ${b.dev}/include $out/include
                 ln -s ${b.dev}/lib/cmake/{Boost,boost_headers,BoostDetectToolset}-* $out/lib/cmake/
               '';
-          } // (if host.isDarwin then {
+          } // pkgs.lib.optionalAttrs host.isDarwin {
             # darwin: the cairo/text-render chain needs nix-lib's cross-within-
             # darwin fixes (glib/graphite2/fontconfig — same set rsvg-convert/ffmpeg
             # use; each short-circuits to prev off the cross-darwin path).
@@ -248,22 +248,7 @@ PDFEOF
                   ''}"
                 ];
               });
-          } else {
-            # Linux cross fixes (no-ops / not pulled on darwin):
-            # pixman (pulled by cairo) builds a test/ suite; on i686 its matrix-test
-            # uses `__float128`, whose soft-float builtins (__floatditf/__divtf3/…)
-            # the engine's compiler-rt/musl bitcode doesn't provide, so ld.lld fails
-            # undefined. poppler links only libpixman-1.a; disable the tests.
-            # (pixman's meson also does a cc.sizeof('long') probe that meson RUNS,
-            # breaking the armv7l CI cross where the aarch64 runner can't execute
-            # the armv7l binary. nix-lib fixes that for every meson package at
-            # once — it pins meson's build-machine cc on the two host cpus where
-            # meson can mislabel the builder — so there is nothing to add here,
-            # and no per-package list to keep in sync any more.)
-            pixman = prev.pixman.overrideAttrs (o: {
-              mesonFlags = (o.mesonFlags or [ ]) ++ [ "-Dtests=disabled" ];
-            });
-          }));
+          });
         in
         import ./poppler.nix { inherit pkgs ulib sp data; };
 
