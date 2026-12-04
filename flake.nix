@@ -38,6 +38,7 @@
     ulib.mkStandaloneFlake {
       inherit self;
       name = "poppler-utils";
+      license = "GPL-2.0-only OR GPL-3.0-only";
       # poppler's utils use `-v` for version (a bare `--version` is parsed as a
       # filename), so smoke on `-v` -> "pdfinfo version <x.y.z>".
       smoke = [ "--unpin-program=pdfinfo" "-v" ];
