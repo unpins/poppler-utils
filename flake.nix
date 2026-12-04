@@ -38,7 +38,9 @@
     ulib.mkStandaloneFlake {
       inherit self;
       name = "poppler-utils";
-      license = "GPL-2.0-only OR GPL-3.0-only";
+      # poppler is GPL-2.0-only OR GPL-3.0-only; the OpenSSL 3 (Apache-2.0) under
+      # its curl rules out GPL-2.0, so the binary is GPL-3.0-only.
+      license = "GPL-3.0-only";
       # poppler's utils use `-v` for version (a bare `--version` is parsed as a
       # filename), so smoke on `-v` -> "pdfinfo version <x.y.z>".
       smoke = [ "--unpin-program=pdfinfo" "-v" ];
