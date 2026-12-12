@@ -197,7 +197,10 @@ PDFEOF
             # which would be a full build on a cross gcc for headers that are the
             # same everywhere.
             boost = let b = pkgs.buildPackages.boost; in
-              pkgs.buildPackages.runCommand "boost-headers-${b.version}" { } ''
+              pkgs.buildPackages.runCommand "boost-headers-${b.version}" {
+                # Its templates are compiled in: boost's own row, not its inputs.
+                passthru.unpinComponents = [{ inherit (b) pname version src patches; license = b.meta.license; }];
+              } ''
                 mkdir -p $out/lib/cmake
                 ln -s ${b.dev}/include $out/include
                 ln -s ${b.dev}/lib/cmake/{Boost,boost_headers,BoostDetectToolset}-* $out/lib/cmake/
